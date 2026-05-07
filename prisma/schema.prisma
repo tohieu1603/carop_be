@@ -1,0 +1,443 @@
+// xengap.vn Prisma schema
+// 18 tables per spec sheet 12-Database-Schema.
+// Partial unique indexes, triggers, materialized view, and partitions
+// are applied via raw SQL migration 0002_extensions_partials.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ----------------------------- Enums -----------------------------
+
+enum Role {
+  BUYER
+  SELLER
+  INSPECTOR
+  ADMIN
+  SUPER_ADMIN
+}
+
+enum UserStatus {
+  PENDING_OTP
+  ACTIVE
+  BLOCKED
+}
+
+enum KycStatus {
+  NONE
+  PENDING
+  APPROVED
+  REJECTED
+}
+
+enum KycRequestStatus {
+  PENDING
+  APPROVED
+  REJECTED
+}
+
+enum ListingStatus {
+  DRAFT_SUBMITTED
+  INSPECTION_PENDING
+  INSPECTION_REJECTED
+  ACTIVE
+  HAS_BUYERS
+  CLOSING
+  SOLD
+  HIDDEN
+}
+
+enum InspectionRequestStatus {
+  PENDING
+  ASSIGNED
+  DONE
+  CANCELED
+}
+
+enum OfferStatus {
+  PENDING
+  ACCEPTED
+  REJECTED
+  WITHDRAWN
+}
+
+enum DepositStatus {
+  PENDING_PAYMENT
+  HELD
+  APPLIED
+  REFUNDING
+  REFUNDED
+  FORFEITED
+}
+
+enum TxnStatus {
+  PENDING_BALANCE
+  BALANCE_HELD
+  RECEIPT_CONFIRMED
+  PAID_OUT
+  DISPUTED
+  CANCELED
+}
+
+enum DisputeStatus {
+  OPEN
+  RESOLVED
+  CANCELED
+}
+
+enum LedgerDirection {
+  D
+  C
+}
+
+// ----------------------------- Models ----------------------------
+
+model User {
+  id           BigInt     @id @default(autoincrement())
+  phone        String     @unique @db.Citext
+  email        String?    @unique @db.Citext
+  passwordHash String     @map("password_hash")
+  fullName     String     @map("full_name") @db.VarChar(80)
+  avatarUrl    String?    @map("avatar_url")
+  role         Role       @default(BUYER)
+  status       UserStatus @default(PENDING_OTP)
+  kycStatus    KycStatus  @default(NONE) @map("kyc_status")
+  tokenVersion Int        @default(0) @map("token_version")
+  createdAt    DateTime   @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt    DateTime   @default(now()) @map("updated_at") @db.Timestamptz(6)
+
+  sessions          UserSession[]
+  kycRequests       KycRequest[]      @relation("KycOwner")
+  kycReviewed       KycRequest[]      @relation("KycReviewer")
+  listings          Listing[]
+  inspections       InspectionRequest[]
+  reportsAsInspector InspectionReport[]
+  offers            Offer[]
+  deposits          Deposit[]
+  transactionsBuyer  Transaction[]    @relation("TxnBuyer")
+  transactionsSeller Transaction[]    @relation("TxnSeller")
+  disputesOpened    Dispute[]
+  notifications     Notification[]
+  blogPosts         BlogPost[]
+  auditLogs         AuditLog[]
+
+  @@index([role, status], name: "idx_users_role_status")
+  @@map("users")
+}
+
+model UserSession {
+  id        BigInt    @id @default(autoincrement())
+  userId    BigInt    @map("user_id")
+  jti       String    @unique @db.Uuid
+  deviceId  String?   @map("device_id")
+  ip        String?   @db.Inet
+  userAgent String?   @map("user_agent")
+  startedAt DateTime  @default(now()) @map("started_at") @db.Timestamptz(6)
+  endedAt   DateTime? @map("ended_at") @db.Timestamptz(6)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, startedAt(sort: Desc)], name: "idx_user_sessions_user")
+  @@map("user_sessions")
+}
+
+model KycRequest {
+  id         BigInt           @id @default(autoincrement())
+  userId     BigInt           @map("user_id")
+  frontKey   String           @map("front_key")
+  backKey    String           @map("back_key")
+  selfieKey  String           @map("selfie_key")
+  status     KycRequestStatus @default(PENDING)
+  reviewerId BigInt?          @map("reviewer_id")
+  reason     String?
+  createdAt  DateTime         @default(now()) @map("created_at") @db.Timestamptz(6)
+  decidedAt  DateTime?        @map("decided_at") @db.Timestamptz(6)
+
+  user     User  @relation("KycOwner", fields: [userId], references: [id], onDelete: Cascade)
+  reviewer User? @relation("KycReviewer", fields: [reviewerId], references: [id])
+
+  @@map("kyc_requests")
+}
+
+model Listing {
+  id              String        @id @db.VarChar(20)
+  sellerId        BigInt        @map("seller_id")
+  brand           String        @db.VarChar(40)
+  model           String        @db.VarChar(40)
+  year            Int           @db.SmallInt
+  vin             String        @db.VarChar(20)
+  mileage         Int
+  transmission    String        @db.VarChar(8)
+  fuel            String        @db.VarChar(16)
+  location        String        @db.VarChar(80)
+  floodDate       DateTime      @map("flood_date") @db.Date
+  floodDepthCm    Int           @map("flood_depth_cm") @db.SmallInt
+  floodLocation   String        @map("flood_location") @db.VarChar(120)
+  severity        String        @db.VarChar(8)
+  damage          Json          @default("{}") @db.JsonB
+  repairs         String[]      @default([])
+  inspectionScore Int?          @map("inspection_score") @db.SmallInt
+  warranty        String?
+  description     String?
+  minPrice        BigInt        @map("min_price")
+  listPrice       BigInt        @map("list_price")
+  originalPrice   BigInt        @map("original_price")
+  offerCount      Int           @default(0) @map("offer_count")
+  views           Int           @default(0)
+  status          ListingStatus @default(DRAFT_SUBMITTED)
+  version         Int           @default(0)
+  publishedAt     DateTime?     @map("published_at") @db.Timestamptz(6)
+  soldAt          DateTime?     @map("sold_at") @db.Timestamptz(6)
+  createdAt       DateTime      @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt       DateTime      @default(now()) @map("updated_at") @db.Timestamptz(6)
+
+  seller             User                @relation(fields: [sellerId], references: [id])
+  images             ListingImage[]
+  inspectionRequests InspectionRequest[]
+  offers             Offer[]
+  deposits           Deposit[]
+  transaction        Transaction?
+
+  @@index([status, createdAt(sort: Desc)], name: "idx_listings_status_created")
+  @@index([status, location, severity, listPrice], name: "idx_listings_browse")
+  @@map("listings")
+}
+
+model ListingImage {
+  id        BigInt @id @default(autoincrement())
+  listingId String @map("listing_id") @db.VarChar(20)
+  s3Key     String @map("s3_key")
+  position  Int    @default(0) @db.SmallInt
+
+  listing Listing @relation(fields: [listingId], references: [id], onDelete: Cascade)
+
+  @@index([listingId, position], name: "idx_listing_images_listing")
+  @@map("listing_images")
+}
+
+model InspectionRequest {
+  id           BigInt                  @id @default(autoincrement())
+  listingId    String                  @map("listing_id") @db.VarChar(20)
+  inspectorId  BigInt?                 @map("inspector_id")
+  status       InspectionRequestStatus @default(PENDING)
+  scheduledAt  DateTime?               @map("scheduled_at") @db.Timestamptz(6)
+  createdAt    DateTime                @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  listing   Listing            @relation(fields: [listingId], references: [id], onDelete: Cascade)
+  inspector User?              @relation(fields: [inspectorId], references: [id])
+  report    InspectionReport?
+
+  @@index([status, createdAt], name: "idx_inspection_requests_status")
+  @@map("inspection_requests")
+}
+
+model InspectionReport {
+  id          BigInt   @id @default(autoincrement())
+  requestId   BigInt   @unique @map("request_id")
+  inspectorId BigInt   @map("inspector_id")
+  score       Int      @db.SmallInt
+  damage      Json     @default("{}") @db.JsonB
+  repairs     String[] @default([])
+  approved    Boolean
+  notes       String?
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  request   InspectionRequest @relation(fields: [requestId], references: [id])
+  inspector User              @relation(fields: [inspectorId], references: [id])
+
+  @@map("inspection_reports")
+}
+
+model Offer {
+  id        BigInt      @id @default(autoincrement())
+  listingId String      @map("listing_id") @db.VarChar(20)
+  buyerId   BigInt      @map("buyer_id")
+  amount    BigInt
+  message   String?     @db.VarChar(500)
+  status    OfferStatus @default(PENDING)
+  createdAt DateTime    @default(now()) @map("created_at") @db.Timestamptz(6)
+  decidedAt DateTime?   @map("decided_at") @db.Timestamptz(6)
+
+  listing     Listing       @relation(fields: [listingId], references: [id], onDelete: Cascade)
+  buyer       User          @relation(fields: [buyerId], references: [id])
+  deposits    Deposit[]
+  transaction Transaction?
+
+  @@index([listingId, amount(sort: Desc)], name: "idx_offers_listing_amount")
+  @@index([buyerId, createdAt(sort: Desc)], name: "idx_offers_buyer")
+  @@map("offers")
+}
+
+model Deposit {
+  id              BigInt        @id @default(autoincrement())
+  buyerId         BigInt        @map("buyer_id")
+  listingId       String        @map("listing_id") @db.VarChar(20)
+  offerId         BigInt?       @map("offer_id")
+  amount          BigInt
+  idempotencyKey  String        @unique @map("idempotency_key") @db.Uuid
+  txnRef          String?       @unique @map("txn_ref")
+  status          DepositStatus @default(PENDING_PAYMENT)
+  viewBy          DateTime?     @map("view_by") @db.Timestamptz(6)
+  createdAt       DateTime      @default(now()) @map("created_at") @db.Timestamptz(6)
+  heldAt          DateTime?     @map("held_at") @db.Timestamptz(6)
+
+  buyer       User         @relation(fields: [buyerId], references: [id])
+  listing     Listing      @relation(fields: [listingId], references: [id])
+  offer       Offer?       @relation(fields: [offerId], references: [id])
+  transaction Transaction?
+
+  @@map("deposits")
+}
+
+model Transaction {
+  id                     BigInt    @id @default(autoincrement())
+  listingId              String    @unique @map("listing_id") @db.VarChar(20)
+  buyerId                BigInt    @map("buyer_id")
+  sellerId               BigInt    @map("seller_id")
+  offerId                BigInt    @unique @map("offer_id")
+  depositId              BigInt?   @unique @map("deposit_id")
+  finalPrice             BigInt    @map("final_price")
+  commission             BigInt
+  status                 TxnStatus @default(PENDING_BALANCE)
+  frozen                 Boolean   @default(false)
+  balanceIdempotencyKey  String?   @unique @map("balance_idempotency_key") @db.Uuid
+  balanceTxnRef          String?   @unique @map("balance_txn_ref")
+  createdAt              DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  paidOutAt              DateTime? @map("paid_out_at") @db.Timestamptz(6)
+
+  listing  Listing   @relation(fields: [listingId], references: [id])
+  buyer    User      @relation("TxnBuyer", fields: [buyerId], references: [id])
+  seller   User      @relation("TxnSeller", fields: [sellerId], references: [id])
+  offer    Offer     @relation(fields: [offerId], references: [id])
+  deposit  Deposit?  @relation(fields: [depositId], references: [id])
+  disputes Dispute[]
+
+  @@map("transactions")
+}
+
+model Dispute {
+  id            BigInt        @id @default(autoincrement())
+  transactionId BigInt        @map("transaction_id")
+  openerId      BigInt        @map("opener_id")
+  reason        String
+  evidence      Json          @default("[]") @db.JsonB
+  status        DisputeStatus @default(OPEN)
+  resolution    String?       @db.VarChar(20)
+  rationale     String?
+  createdAt     DateTime      @default(now()) @map("created_at") @db.Timestamptz(6)
+  resolvedAt    DateTime?     @map("resolved_at") @db.Timestamptz(6)
+
+  transaction Transaction @relation(fields: [transactionId], references: [id])
+  opener      User        @relation(fields: [openerId], references: [id])
+
+  @@map("disputes")
+}
+
+model LedgerEntry {
+  id        BigInt          @id @default(autoincrement())
+  account   String          @db.VarChar(40)
+  refType   String          @map("ref_type") @db.VarChar(20)
+  refId     BigInt          @map("ref_id")
+  amount    BigInt
+  direction LedgerDirection
+  createdAt DateTime        @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  @@index([refType, refId], name: "idx_ledger_ref")
+  @@map("ledger_entries")
+}
+
+model WebhookEvent {
+  id          BigInt    @id @default(autoincrement())
+  provider    String    @db.VarChar(20)
+  eventId     String    @map("event_id")
+  txnRef      String?   @map("txn_ref")
+  payload     Json      @db.JsonB
+  processedAt DateTime? @map("processed_at") @db.Timestamptz(6)
+  createdAt   DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  @@unique([provider, eventId], name: "uniq_webhook_event")
+  @@map("webhook_events")
+}
+
+model Notification {
+  id        BigInt    @id @default(autoincrement())
+  userId    BigInt    @map("user_id")
+  type      String    @db.VarChar(40)
+  title     String
+  body      String?
+  data      Json      @default("{}") @db.JsonB
+  readAt    DateTime? @map("read_at") @db.Timestamptz(6)
+  createdAt DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("notifications")
+}
+
+model Outbox {
+  id          BigInt    @id @default(autoincrement())
+  topic       String    @db.VarChar(60)
+  payload     Json      @db.JsonB
+  publishedAt DateTime? @map("published_at") @db.Timestamptz(6)
+  createdAt   DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  @@map("outbox")
+}
+
+model BlogPost {
+  id          BigInt    @id @default(autoincrement())
+  slug        String    @unique @db.VarChar(120)
+  title       String    @db.VarChar(200)
+  excerpt     String?   @db.VarChar(500)
+  content     String
+  category    String?   @db.VarChar(40)
+  authorId    BigInt?   @map("author_id")
+  featured    Boolean   @default(false)
+  readTime    Int?      @map("read_time") @db.SmallInt
+  coverKey    String?   @map("cover_key")
+  publishedAt DateTime? @map("published_at") @db.Timestamptz(6)
+  createdAt   DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt   DateTime  @default(now()) @map("updated_at") @db.Timestamptz(6)
+
+  author User? @relation(fields: [authorId], references: [id])
+
+  @@map("blog_posts")
+}
+
+model AuditLog {
+  id         BigInt   @id @default(autoincrement())
+  actorId    BigInt?  @map("actor_id")
+  action     String   @db.VarChar(60)
+  targetType String?  @map("target_type") @db.VarChar(40)
+  targetId   String?  @map("target_id")
+  before     Json?    @db.JsonB
+  after      Json?    @db.JsonB
+  ip         String?  @db.Inet
+  userAgent  String?  @map("user_agent")
+  createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  actor User? @relation(fields: [actorId], references: [id])
+
+  @@index([targetType, targetId], name: "idx_audit_target")
+  @@map("audit_log")
+}
+
+/// Partitioned by RANGE(created_at) — partitions managed via raw SQL.
+/// Prisma sees a regular table; queries (SELECT/INSERT) work transparently.
+model AnalyticsEvent {
+  id        BigInt   @default(autoincrement())
+  userId    BigInt?  @map("user_id")
+  type      String   @db.VarChar(40)
+  refType   String?  @map("ref_type") @db.VarChar(40)
+  refId     String?  @map("ref_id")
+  meta      Json?    @db.JsonB
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  @@id([id, createdAt])
+  @@map("analytics_events")
+}
